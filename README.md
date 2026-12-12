@@ -7,6 +7,7 @@
 </p>
 
 <p align="center">
+  <a href="https://github.com/notfixingit3/nano-banana-mcpv2/actions/workflows/ci.yml"><img src="https://github.com/notfixingit3/nano-banana-mcpv2/actions/workflows/ci.yml/badge.svg" alt="CI Status" /></a>
   <a href="https://github.com/notfixingit3/nano-banana-mcpv2/actions/workflows/release.yml"><img src="https://github.com/notfixingit3/nano-banana-mcpv2/actions/workflows/release.yml/badge.svg" alt="Release Workflow Status" /></a>
   <a href="https://github.com/notfixingit3/nano-banana-mcpv2/releases"><img src="https://img.shields.io/github/v/release/notfixingit3/nano-banana-mcpv2?include_prereleases" alt="Latest Release" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/github/license/notfixingit3/nano-banana-mcpv2" alt="License" /></a>
@@ -219,12 +220,30 @@ Images are saved automatically to:
 
 ---
 
+## ✅ CI
+
+[CI](.github/workflows/ci.yml) runs on every pull request, whatever base branch it targets (`main`, `dev`, or another branch), and on pushes to `main` and `dev`. It uses the Go version in `go.mod` (1.22), downloads modules, then vets and builds. The module has no `*_test.go` files, so this is the full automated check.
+
+Run the same checks locally:
+
+```bash
+go mod download
+go vet ./...
+go build -o nano-banana-mcpv2 main.go
+```
+
+`scripts/test_generation.sh` is a manual Gemini API smoke test. It needs `GEMINI_API_KEY` and stays outside CI.
+
+Pushes of `v*` tags still use the separate [release workflow](.github/workflows/release.yml), which cross-compiles release binaries. That workflow does not run on pull requests.
+
+---
+
 ## 🤝 Contributing & Branches
 
 *   **`main`**: Production-ready, stable releases (tagged `v*.*.*`).
 *   **`dev`**: Active features, improvements, and pre-releases (tagged `v*.*.*-beta.*`).
 
-Make sure to commit changes to the `dev` branch and open a PR to `main` for release.
+Make sure to commit changes to the `dev` branch and open a PR to `main` for release. CI must pass before merging.
 
 ---
 

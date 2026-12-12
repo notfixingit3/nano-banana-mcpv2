@@ -25,6 +25,7 @@ nano-banana-mcpv2/
 ├── .github/
 │   ├── FUNDING.yml                # Sponsorship links (GitHub Sponsors + Buy Me a Coffee)
 │   └── workflows/
+│       ├── ci.yml                 # PR and branch CI: module download, vet, build
 │       └── release.yml            # Tag-triggered cross-compile + GitHub Release
 ├── assets/
 │   ├── logo.png
@@ -214,20 +215,25 @@ The path of the most recently saved image is stored in the `lastImagePath` globa
 
 ---
 
-## Build & Release
+## Build, CI & Release
+
+CI (`.github/workflows/ci.yml`) runs on every pull request and on pushes to `main` and `dev`. It pins Go from `go.mod` (1.22). The same commands locally:
 
 ```bash
-# Local build
-go build -o nano-banana-mcpv2 main.go
-
-# Vet before building (also runs in CI)
+go mod download
 go vet ./...
+go build -o nano-banana-mcpv2 main.go
+```
 
-# Security scan
+The module has no `*_test.go` files, so CI stops after the build. `scripts/test_generation.sh` calls the Gemini API and needs `GEMINI_API_KEY`; run it by hand when you want a live smoke test.
+
+Optional local security scan (not part of CI):
+
+```bash
 gosec ./...
 ```
 
-Release is fully automated: push a `v*` tag on `dev`, the workflow cross-compiles 5 binaries and creates a GitHub Release. Tags containing `-` (e.g. `v0.1.2-beta.1`) are marked pre-release automatically.
+Release is fully automated and separate from CI: push a `v*` tag on `dev`, and `.github/workflows/release.yml` cross-compiles 5 binaries and creates a GitHub Release. Tags containing `-` (e.g. `v0.1.2-beta.1`) are marked pre-release automatically. That workflow does not run on pull requests.
 
 Release targets: `linux/amd64`, `linux/arm64`, `darwin/arm64`, `darwin/amd64`, `windows/amd64`.
 
