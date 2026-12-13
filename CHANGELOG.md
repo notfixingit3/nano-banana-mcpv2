@@ -8,7 +8,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
-- **Pull request CI**: Added `.github/workflows/ci.yml`. Pull requests into any base branch (including `main` and `dev`) and pushes to `main` and `dev` now run `go mod download`, `go vet ./...`, and `go build` with the Go version from `go.mod` (1.22). The tag-only release workflow is unchanged.
+- **Pull request CI**: Added `.github/workflows/ci.yml`. Pull requests into any base branch (including `main` and `dev`) and pushes to `main` and `dev` now run `go mod download`, `go vet ./...`, and `go build` with the Go version from `go.mod` (1.22). The release workflow remains tag-only.
+
+### Changed
+- **Build dependencies updated**: Bumped the release workflow to `actions/setup-go` v7 and made it read the Go version from `go.mod`. The minimum Go version remains 1.22.
+- **Docker base images updated**: The builder now uses `golang:1.25-alpine`, and the runtime uses `alpine:3.25`.
 
 ## [0.1.2] - 2026-06-25
 

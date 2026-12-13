@@ -21,7 +21,7 @@ A [Model Context Protocol](https://modelcontextprotocol.io/) (MCP) server that e
 nano-banana-mcpv2/
 ├── main.go                        # Entire server — one file
 ├── go.mod                         # Module: github.com/notfixingit3/nano-banana-mcpv2
-├── Dockerfile                     # Multi-stage, scratch-based image
+├── Dockerfile                     # Multi-stage Go 1.25 builder, Alpine 3.25 runtime
 ├── .github/
 │   ├── FUNDING.yml                # Sponsorship links (GitHub Sponsors + Buy Me a Coffee)
 │   └── workflows/
@@ -35,6 +35,7 @@ nano-banana-mcpv2/
 ├── APP_MAP.md                     # This file
 ├── CHANGELOG.md
 ├── README.md
+├── TODO.md
 └── TEST_REPORT.md
 ```
 
@@ -233,7 +234,7 @@ Optional local security scan (not part of CI):
 gosec ./...
 ```
 
-Release is fully automated and separate from CI: push a `v*` tag on `dev`, and `.github/workflows/release.yml` cross-compiles 5 binaries and creates a GitHub Release. Tags containing `-` (e.g. `v0.1.2-beta.1`) are marked pre-release automatically. That workflow does not run on pull requests.
+Release is fully automated and separate from CI: push a `v*` tag on `dev`, and `.github/workflows/release.yml` uses `actions/setup-go` v7 with the Go version from `go.mod`, cross-compiles 5 binaries, and creates a GitHub Release. Tags containing `-` (e.g. `v0.1.2-beta.1`) are marked pre-release automatically. That workflow does not run on pull requests.
 
 Release targets: `linux/amd64`, `linux/arm64`, `darwin/arm64`, `darwin/amd64`, `windows/amd64`.
 
