@@ -95,6 +95,9 @@ MCP Client (Claude, Cursor, etc.)
 | `handleGenerateImagen(...)` | Calls `generativelanguage.googleapis.com/:predict` (Imagen model) |
 | `handleEditImage(...)` | Reads image(s) from disk, base64-encodes, calls `:generateContent` |
 | `handleUpscaleImage(...)` | Reads 1–14 image(s), sends image-only `task: "UPSCALE"` request to NB3 `:generateContent` |
+| `newGeminiRequest(...)` | Builds outbound Gemini HTTP requests with `x-goog-api-key` header auth (no `?key=` query param) |
+| `redactSecrets(...)` | Redacts `key=` query params, `x-goog-api-key` headers, JSON `apiKey` fields, and configured API keys with `REDACTED` |
+| `validateGeminiAPIKey(...)` | Validates an API key against `GET /v1beta/models` using `newGeminiRequest` |
 | `buildGeminiImageRequest(...)` | Validates model capabilities and builds `GeminiRequest` payload |
 | `buildUpscaleRequest(...)` | Validates NB3 model and `2K`/`4K`/`8K` size for `upscale_image` |
 | `loadConfig()` | Returns `(apiKey, source)` — checks env → local file → global file |
@@ -210,11 +213,11 @@ Config file schema:
 
 | Tool | Endpoint |
 |---|---|
-| `generate_image`, `edit_image`, `continue_editing`, `upscale_image` | `POST https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={key}` |
-| `generate_imagen` | `POST https://generativelanguage.googleapis.com/v1beta/models/{model}:predict?key={key}` |
-| `--setup` validation | `GET https://generativelanguage.googleapis.com/v1beta/models?key={key}` |
+| `generate_image`, `edit_image`, `continue_editing`, `upscale_image` | `POST https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent` |
+| `generate_imagen` | `POST https://generativelanguage.googleapis.com/v1beta/models/{model}:predict` |
+| `--setup` validation | `GET https://generativelanguage.googleapis.com/v1beta/models` |
 
-Auth: API key in query string. OAuth is not supported.
+Auth: API key in the `x-goog-api-key` HTTP header (via `newGeminiRequest`), never in the URL query string. OAuth is not supported.
 
 ---
 
@@ -276,6 +279,8 @@ Release targets: `linux/amd64`, `linux/arm64`, `darwin/arm64`, `darwin/amd64`, `
 ## Logging
 
 All diagnostic output goes to the log file (`NANO_BANANA_LOG_FILE`), never to stderr or stdout, to keep the stdio MCP stream clean. If no log file is set, the server runs silently.
+
+`logMessage`, MCP error outputs (`sendToolError`, `sendError`), stderr diagnostics, and `--setup` CLI messages pass through `redactSecrets`, which replaces any `key=` query parameters, `x-goog-api-key` header values, JSON `apiKey`/`geminiApiKey` fields, and literal occurrences of configured API keys with `REDACTED`.
 
 Fatal errors (stdin read failure) write to stderr and exit 1.
 

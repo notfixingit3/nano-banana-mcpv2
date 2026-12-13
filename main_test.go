@@ -2,11 +2,14 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -801,4 +804,352 @@ func TestServerVersionAndToolsSchema(t *testing.T) {
 			t.Fatalf("status text %q should mention default model gemini-nano-banana-3", text)
 		}
 	})
+}
+
+func withTempLogFile(t *testing.T) (string, func() string) {
+	t.Helper()
+	logPath := filepath.Join(t.TempDir(), "nano-banana-test.log")
+	f, err := os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0600)
+	if err != nil {
+		t.Fatalf("open temp log file: %v", err)
+	}
+	origLogFile := logFile
+	logFile = f
+	t.Cleanup(func() {
+		logFile = origLogFile
+		_ = f.Close()
+	})
+	readLog := func() string {
+		t.Helper()
+		_ = f.Sync()
+		data, err := os.ReadFile(logPath)
+		if err != nil {
+			t.Fatalf("read temp log file: %v", err)
+		}
+		return string(data)
+	}
+	return logPath, readLog
+}
+
+func withIsolatedSecrets(t *testing.T) {
+	t.Helper()
+	secretMu.Lock()
+	orig := make(map[string]struct{}, len(registeredSecrets))
+	for k, v := range registeredSecrets {
+		orig[k] = v
+	}
+	registeredSecrets = map[string]struct{}{}
+	secretMu.Unlock()
+	t.Cleanup(func() {
+		secretMu.Lock()
+		registeredSecrets = orig
+		secretMu.Unlock()
+	})
+}
+
+func TestRedactSecrets(t *testing.T) {
+	withIsolatedSecrets(t)
+	t.Setenv("GEMINI_API_KEY", "FAKE-ENV-KEY-999")
+	t.Setenv("GOOGLE_API_KEY", "FAKE-GOOGLE-KEY+SPECIAL/VAL=")
+
+	cases := []struct {
+		name      string
+		input     string
+		extra     []string
+		wantSub   string
+		forbidSub []string
+	}{
+		{
+			name:      "redacts standalone query key param",
+			input:     "Sending request to URL: https://generativelanguage.googleapis.com/v1beta/models/gemini-nano-banana-3:generateContent?key=ANY-SECRET-VALUE",
+			wantSub:   "?key=REDACTED",
+			forbidSub: []string{"ANY-SECRET-VALUE"},
+		},
+		{
+			name:      "redacts middle query key param",
+			input:     "https://example.test/v1beta/models?alt=json&key=MID-SECRET-123&pageSize=10",
+			wantSub:   "&key=REDACTED&pageSize=10",
+			forbidSub: []string{"MID-SECRET-123"},
+		},
+		{
+			name:      "redacts JSON-escaped ampersand key param",
+			input:     `{"url":"https://example.test/v1beta/models?alt=json\u0026key=ESC-SECRET-456\u0026foo=1"}`,
+			wantSub:   `\u0026key=REDACTED\u0026foo=1`,
+			forbidSub: []string{"ESC-SECRET-456"},
+		},
+		{
+			name: "redacts net/http url.Error string containing key",
+			input: (&url.Error{
+				Op:  "Post",
+				URL: "https://generativelanguage.googleapis.com/v1beta/models/gemini-nano-banana-3:generateContent?key=URL-ERR-KEY-789",
+				Err: errors.New("dial tcp 127.0.0.1:9: connect: connection refused"),
+			}).Error(),
+			wantSub:   "?key=REDACTED",
+			forbidSub: []string{"URL-ERR-KEY-789"},
+		},
+		{
+			name:      "redacts x-goog-api-key header value",
+			input:     `request failed headers: X-Goog-Api-Key: HDR-SECRET-321`,
+			wantSub:   "X-Goog-Api-Key: REDACTED",
+			forbidSub: []string{"HDR-SECRET-321"},
+		},
+		{
+			name:      "redacts JSON apiKey field",
+			input:     `{"jsonrpc":"2.0","method":"tools/call","params":{"name":"configure_gemini_token","arguments":{"apiKey":"JSON-SECRET-111"}},"id":1}`,
+			wantSub:   `"apiKey":"REDACTED"`,
+			forbidSub: []string{"JSON-SECRET-111"},
+		},
+		{
+			name:      "redacts configured GEMINI_API_KEY anywhere in text",
+			input:     "upstream error: invalid API key FAKE-ENV-KEY-999 provided",
+			wantSub:   "invalid API key REDACTED provided",
+			forbidSub: []string{"FAKE-ENV-KEY-999"},
+		},
+		{
+			name:      "redacts configured GOOGLE_API_KEY raw and URL-escaped",
+			input:     "raw=FAKE-GOOGLE-KEY+SPECIAL/VAL= escaped=" + url.QueryEscape("FAKE-GOOGLE-KEY+SPECIAL/VAL="),
+			wantSub:   "raw=REDACTED escaped=REDACTED",
+			forbidSub: []string{"FAKE-GOOGLE-KEY", "SPECIAL"},
+		},
+		{
+			name:      "redacts extra secret argument",
+			input:     "echoed secret FAKE-EXTRA-KEY-555 in error",
+			extra:     []string{"FAKE-EXTRA-KEY-555"},
+			wantSub:   "echoed secret REDACTED in error",
+			forbidSub: []string{"FAKE-EXTRA-KEY-555"},
+		},
+		{
+			name:    "leaves tools/list apiKey schema definition untouched",
+			input:   `{"properties":{"apiKey":{"type":"string","description":"Your Gemini API key"}}}`,
+			wantSub: `"apiKey":{"type":"string"`,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := redactSecrets(tc.input, tc.extra...)
+			if tc.wantSub != "" && !strings.Contains(got, tc.wantSub) {
+				t.Fatalf("redactSecrets() = %q, want substring %q", got, tc.wantSub)
+			}
+			for _, f := range tc.forbidSub {
+				if strings.Contains(got, f) {
+					t.Fatalf("redactSecrets() = %q, unexpectedly still contains %q", got, f)
+				}
+			}
+		})
+	}
+}
+
+func TestNewGeminiRequestHeaderAuth(t *testing.T) {
+	withIsolatedSecrets(t)
+	const fakeKey = "FAKE-TEST-KEY-123"
+
+	postReq, err := newGeminiRequest(context.Background(), http.MethodPost, "https://example.test/v1beta/models/gemini-nano-banana-3:generateContent", bytes.NewBufferString(`{}`), fakeKey)
+	if err != nil {
+		t.Fatalf("newGeminiRequest POST error: %v", err)
+	}
+	if got := postReq.Header.Get("x-goog-api-key"); got != fakeKey {
+		t.Fatalf("POST x-goog-api-key = %q, want %q", got, fakeKey)
+	}
+	if got := postReq.Header.Get("Content-Type"); got != "application/json" {
+		t.Fatalf("POST Content-Type = %q, want application/json", got)
+	}
+	if postReq.URL.RawQuery != "" {
+		t.Fatalf("POST URL query = %q, want empty", postReq.URL.RawQuery)
+	}
+
+	getReq, err := newGeminiRequest(context.Background(), http.MethodGet, "https://example.test/v1beta/models", nil, fakeKey)
+	if err != nil {
+		t.Fatalf("newGeminiRequest GET error: %v", err)
+	}
+	if got := getReq.Header.Get("x-goog-api-key"); got != fakeKey {
+		t.Fatalf("GET x-goog-api-key = %q, want %q", got, fakeKey)
+	}
+	if got := getReq.Header.Get("Content-Type"); got != "" {
+		t.Fatalf("GET Content-Type = %q, want empty", got)
+	}
+	if getReq.URL.RawQuery != "" {
+		t.Fatalf("GET URL query = %q, want empty", getReq.URL.RawQuery)
+	}
+}
+
+func TestAPIKeyHeaderAuthAndLogRedaction(t *testing.T) {
+	const fakeKey = "FAKE-TEST-KEY-123"
+
+	tmpDir := withTempWorkDir(t)
+	withIsolatedSecrets(t)
+	t.Setenv("GEMINI_API_KEY", fakeKey)
+	t.Setenv("GEMINI_IMAGE_MODEL", "")
+	t.Setenv("HOME", t.TempDir())
+	lastImagePath = ""
+
+	_, readLog := withTempLogFile(t)
+
+	inputImg := filepath.Join(tmpDir, "input.png")
+	if err := os.WriteFile(inputImg, []byte("fake-input-png"), 0644); err != nil {
+		t.Fatalf("write input image: %v", err)
+	}
+	outB64 := base64.StdEncoding.EncodeToString([]byte("fake-output-png"))
+
+	type recordedReq struct {
+		method      string
+		path        string
+		rawQuery    string
+		requestURI  string
+		apiKeyHdr   string
+		contentType string
+	}
+	var recorded []recordedReq
+	return403 := false
+
+	srv := withStubAPI(t, func(w http.ResponseWriter, r *http.Request) {
+		recorded = append(recorded, recordedReq{
+			method:      r.Method,
+			path:        r.URL.Path,
+			rawQuery:    r.URL.RawQuery,
+			requestURI:  r.RequestURI,
+			apiKeyHdr:   r.Header.Get("x-goog-api-key"),
+			contentType: r.Header.Get("Content-Type"),
+		})
+
+		if return403 {
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = w.Write([]byte(`{"error":{"code":403,"message":"API key not valid: ` + fakeKey + ` at https://generativelanguage.googleapis.com/v1beta/models?key=` + fakeKey + `"}}`))
+			return
+		}
+
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case strings.HasSuffix(r.URL.Path, ":predict"):
+			_ = json.NewEncoder(w).Encode(map[string]interface{}{
+				"predictions": []map[string]string{
+					{"mimeType": "image/png", "bytesBase64Encoded": outB64},
+				},
+			})
+		case r.URL.Path == "/v1beta/models":
+			_ = json.NewEncoder(w).Encode(map[string]interface{}{
+				"models": []map[string]string{{"name": "models/gemini-nano-banana-3"}},
+			})
+		default:
+			_ = json.NewEncoder(w).Encode(map[string]interface{}{
+				"candidates": []map[string]interface{}{
+					{
+						"content": map[string]interface{}{
+							"parts": []map[string]interface{}{
+								{
+									"inlineData": map[string]string{
+										"mimeType": "image/png",
+										"data":     outB64,
+									},
+								},
+							},
+						},
+					},
+				},
+			})
+		}
+	})
+
+	buf := captureOutput(t)
+
+	// 1. generate_image
+	handleToolCall(1, "generate_image", json.RawMessage(`{"prompt":"test banana"}`))
+	// 2. generate_imagen
+	handleToolCall(2, "generate_imagen", json.RawMessage(`{"prompt":"test imagen banana"}`))
+	// 3. edit_image
+	editArgs, _ := json.Marshal(map[string]interface{}{"imagePath": inputImg, "prompt": "make brighter"})
+	handleToolCall(3, "edit_image", editArgs)
+	// 4. continue_editing
+	handleToolCall(4, "continue_editing", json.RawMessage(`{"prompt":"add sparkles"}`))
+	// 5. upscale_image
+	upscaleArgs, _ := json.Marshal(map[string]interface{}{"imagePath": inputImg})
+	handleToolCall(5, "upscale_image", upscaleArgs)
+	// 6. get_configuration_status
+	handleToolCall(6, "get_configuration_status", nil)
+	// 7. models listing / API key validation (--setup path)
+	if err := validateGeminiAPIKey(context.Background(), fakeKey); err != nil {
+		t.Fatalf("validateGeminiAPIKey succeeded path returned error: %v", err)
+	}
+	// 8. configure_gemini_token through processRequestLine (exercises raw request logging)
+	cfgReqLine, _ := json.Marshal(map[string]interface{}{
+		"jsonrpc": "2.0",
+		"method":  "tools/call",
+		"params": map[string]interface{}{
+			"name":      "configure_gemini_token",
+			"arguments": map[string]string{"apiKey": fakeKey},
+		},
+		"id": 8,
+	})
+	processRequestLine(cfgReqLine)
+
+	// Verify all 6 HTTP calls sent x-goog-api-key header and had no key= in URL.
+	if len(recorded) != 6 {
+		t.Fatalf("expected 6 HTTP requests for success paths, got %d", len(recorded))
+	}
+	for i, rr := range recorded {
+		if rr.apiKeyHdr != fakeKey {
+			t.Errorf("request %d (%s %s): x-goog-api-key = %q, want %q", i, rr.method, rr.path, rr.apiKeyHdr, fakeKey)
+		}
+		if strings.Contains(rr.rawQuery, "key=") || strings.Contains(rr.requestURI, "key=") {
+			t.Errorf("request %d (%s %s): URL must not contain key= query param, got %q", i, rr.method, rr.path, rr.requestURI)
+		}
+		if strings.Contains(rr.requestURI, fakeKey) {
+			t.Errorf("request %d (%s %s): request URI leaked API key: %q", i, rr.method, rr.path, rr.requestURI)
+		}
+		if rr.method == http.MethodPost && rr.contentType != "application/json" {
+			t.Errorf("request %d (%s %s): Content-Type = %q, want application/json", i, rr.method, rr.path, rr.contentType)
+		}
+	}
+
+	// 9. 4xx error responses where upstream body echoes the fake key and a ?key= URL.
+	return403 = true
+	buf.Reset()
+	handleToolCall(9, "generate_image", json.RawMessage(`{"prompt":"trigger 403"}`))
+	if strings.Contains(buf.String(), fakeKey) {
+		t.Fatalf("403 generate_image RPC response leaked API key: %s", buf.String())
+	}
+	if err := validateGeminiAPIKey(context.Background(), fakeKey); err == nil {
+		t.Fatalf("expected 403 error from validateGeminiAPIKey, got nil")
+	} else if strings.Contains(err.Error(), fakeKey) {
+		t.Fatalf("403 validateGeminiAPIKey error leaked API key: %v", err)
+	}
+
+	// 10. Closed stub server so net/http returns a *url.Error containing the URL.
+	srv.Close()
+	buf.Reset()
+	handleToolCall(10, "generate_image", json.RawMessage(`{"prompt":"closed server generate"}`))
+	handleToolCall(11, "generate_imagen", json.RawMessage(`{"prompt":"closed server imagen"}`))
+	handleToolCall(12, "edit_image", editArgs)
+	handleToolCall(13, "upscale_image", upscaleArgs)
+	if err := validateGeminiAPIKey(context.Background(), fakeKey); err == nil {
+		t.Fatalf("expected connection error from validateGeminiAPIKey on closed server, got nil")
+	} else if strings.Contains(err.Error(), fakeKey) {
+		t.Fatalf("closed-server validateGeminiAPIKey error leaked API key: %v", err)
+	}
+	if strings.Contains(buf.String(), fakeKey) {
+		t.Fatalf("closed-server RPC error output leaked API key: %s", buf.String())
+	}
+
+	// Inspect the full log file produced across every call above.
+	logContent := readLog()
+	for _, expected := range []string{
+		"Sending generate_image request to URL:",
+		"Sending generate_imagen request to URL:",
+		"Sending edit_image request to URL:",
+		"Sending upscale_image request to URL:",
+		"Sending models list request to URL:",
+		"Gemini API call failed with status 403:",
+		"HTTP request failed:",
+		"REDACTED",
+	} {
+		if !strings.Contains(logContent, expected) {
+			t.Errorf("expected log file to contain %q", expected)
+		}
+	}
+	if strings.Contains(logContent, fakeKey) {
+		t.Fatalf("log file leaked fake API key %q:\n%s", fakeKey, logContent)
+	}
+	if strings.Contains(logContent, "key=") && !strings.Contains(logContent, "key=REDACTED") {
+		t.Fatalf("log file contains unredacted key= parameter:\n%s", logContent)
+	}
 }

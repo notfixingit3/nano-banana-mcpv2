@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- **API key no longer sent in request URLs or written to logs**: All Gemini REST API requests (`generate_image`, `generate_imagen`, `edit_image`, `continue_editing`, `upscale_image`, and `--setup` key validation against `/v1beta/models`) now authenticate via the `x-goog-api-key` HTTP header using a shared `newGeminiRequest` helper instead of appending `?key=...` to request URLs.
+- **Defense-in-depth secret redaction in logs and error outputs**: Added `redactSecrets` to `logMessage`, MCP error responses (`sendToolError`, `sendError`), stderr diagnostics, and `--setup` output to replace `key=` query parameters (including `*url.Error` and JSON-escaped strings), `x-goog-api-key` header values, JSON `apiKey`/`geminiApiKey` fields, and literal occurrences of configured API keys (`GEMINI_API_KEY`, `GOOGLE_API_KEY`, or config-file keys) with `REDACTED`.
+
 ## [0.2.0] - 2026-12-12
 
 ### Added

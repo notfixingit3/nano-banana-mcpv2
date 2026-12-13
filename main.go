@@ -10,11 +10,15 @@ import (
 	"io"
 	"math/rand"
 	"net/http"
+	"net/url"
 	"os"
 	"os/signal"
 	"path/filepath"
+	"regexp"
 	"runtime"
+	"sort"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 )
@@ -71,6 +75,13 @@ var (
 	globalCtx        context.Context
 	geminiAPIBaseURL = "https://generativelanguage.googleapis.com"
 	outputWriter     io.Writer = os.Stdout
+
+	secretMu          sync.RWMutex
+	registeredSecrets = map[string]struct{}{}
+
+	queryKeyParamRe   = regexp.MustCompile(`(?i)((?:[?&]|\\u0026)key=)([^&\s"'<>#\\]+)`)
+	apiKeyHeaderRe    = regexp.MustCompile(`(?i)(x-goog-api-key["']?\s*[:=]\s*["']?)([^\s"',}\]]+)`)
+	jsonAPIKeyFieldRe = regexp.MustCompile(`(?i)(\\?"(?:apiKey|geminiApiKey)\\?"\s*:\s*\\?")([^"\\]+)(\\?")`)
 )
 
 func main() {
@@ -87,7 +98,7 @@ func main() {
 		// #nosec - log path is user-configured from environment variable, permission restricted to owner-only
 		logFile, err = os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0600)
 		if err != nil {
-			fmt.Fprintln(os.Stderr, "Error opening log file:", err)
+			fmt.Fprintln(os.Stderr, "Error opening log file:", redactSecrets(err.Error()))
 		} else {
 			logMessage("Server started, logging enabled (version: %s)", ServerVersion)
 		}
@@ -122,7 +133,7 @@ func main() {
 				break
 			}
 			logMessage("Error reading stdin: %v", err)
-			fmt.Fprintln(os.Stderr, "Error reading stdin:", err)
+			fmt.Fprintln(os.Stderr, "Error reading stdin:", redactSecrets(err.Error()))
 			os.Exit(1)
 		}
 		processRequestLine(line)
@@ -145,10 +156,93 @@ func processRequestLine(line []byte) {
 	handleRequest(&req)
 }
 
+func registerSecret(secret string) {
+	s := strings.TrimSpace(secret)
+	if s == "" {
+		return
+	}
+	secretMu.Lock()
+	registeredSecrets[s] = struct{}{}
+	secretMu.Unlock()
+}
+
+func redactSecrets(input string, extraSecrets ...string) string {
+	if input == "" {
+		return input
+	}
+
+	// Redact key= query parameters (including JSON-escaped \u0026key=).
+	redacted := queryKeyParamRe.ReplaceAllString(input, "${1}REDACTED")
+	// Redact x-goog-api-key header values if ever formatted into logs or errors.
+	redacted = apiKeyHeaderRe.ReplaceAllString(redacted, "${1}REDACTED")
+	// Redact JSON apiKey / geminiApiKey fields (e.g. raw configure_gemini_token requests).
+	redacted = jsonAPIKeyFieldRe.ReplaceAllString(redacted, "${1}REDACTED${3}")
+
+	seen := make(map[string]struct{})
+	addCandidate := func(v string) {
+		v = strings.TrimSpace(v)
+		if v == "" {
+			return
+		}
+		seen[v] = struct{}{}
+		if esc := url.QueryEscape(v); esc != "" && esc != v {
+			seen[esc] = struct{}{}
+		}
+	}
+
+	addCandidate(os.Getenv("GEMINI_API_KEY"))
+	addCandidate(os.Getenv("GOOGLE_API_KEY"))
+	secretMu.RLock()
+	for s := range registeredSecrets {
+		addCandidate(s)
+	}
+	secretMu.RUnlock()
+	for _, s := range extraSecrets {
+		addCandidate(s)
+	}
+
+	if len(seen) > 0 {
+		candidates := make([]string, 0, len(seen))
+		for s := range seen {
+			candidates = append(candidates, s)
+		}
+		sort.Slice(candidates, func(i, j int) bool {
+			if len(candidates[i]) != len(candidates[j]) {
+				return len(candidates[i]) > len(candidates[j])
+			}
+			return candidates[i] < candidates[j]
+		})
+		for _, secret := range candidates {
+			redacted = strings.ReplaceAll(redacted, secret, "REDACTED")
+		}
+	}
+
+	return redacted
+}
+
+func newGeminiRequest(ctx context.Context, method, reqURL string, body io.Reader, apiKey string) (*http.Request, error) {
+	registerSecret(apiKey)
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	req, err := http.NewRequestWithContext(ctx, method, reqURL, body)
+	if err != nil {
+		return nil, err
+	}
+	if apiKey != "" {
+		req.Header.Set("x-goog-api-key", apiKey)
+	}
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	return req, nil
+}
+
 func logMessage(format string, args ...interface{}) {
 	if logFile != nil {
 		timestamp := time.Now().Format("2006-01-02 15:04:05")
-		msg := fmt.Sprintf("[%s] %s\n", timestamp, fmt.Sprintf(format, args...))
+		body := redactSecrets(fmt.Sprintf(format, args...))
+		msg := fmt.Sprintf("[%s] %s\n", timestamp, body)
 		_, _ = logFile.WriteString(msg)
 	}
 }
@@ -162,7 +256,7 @@ func sendResponse(id interface{}, result interface{}) {
 	data, err := json.Marshal(resp)
 	if err != nil {
 		logMessage("Error marshaling response: %v", err)
-		fmt.Fprintln(os.Stderr, "Error marshaling response:", err)
+		fmt.Fprintln(os.Stderr, "Error marshaling response:", redactSecrets(err.Error()))
 		return
 	}
 	logMessage("Sending response: %s", string(data))
@@ -171,6 +265,10 @@ func sendResponse(id interface{}, result interface{}) {
 }
 
 func sendError(id interface{}, code int, message string, data interface{}) {
+	message = redactSecrets(message)
+	if ds, ok := data.(string); ok {
+		data = redactSecrets(ds)
+	}
 	resp := JSONRPCResponse{
 		JSONRPC: "2.0",
 		Error: &RPCError{
@@ -183,7 +281,7 @@ func sendError(id interface{}, code int, message string, data interface{}) {
 	respData, err := json.Marshal(resp)
 	if err != nil {
 		logMessage("Error marshaling error response: %v", err)
-		fmt.Fprintln(os.Stderr, "Error marshaling error response:", err)
+		fmt.Fprintln(os.Stderr, "Error marshaling error response:", redactSecrets(err.Error()))
 		return
 	}
 	logMessage("Sending error response: %s", string(respData))
@@ -204,6 +302,7 @@ func sendToolError(id interface{}, message string, data interface{}) {
 			}
 		}
 	}
+	text = redactSecrets(text)
 	logMessage("Sending tool error: %s", text)
 	sendResponse(id, map[string]interface{}{
 		"content": []map[string]interface{}{
@@ -721,6 +820,7 @@ func handleToolCall(id interface{}, toolName string, arguments json.RawMessage) 
 
 func loadConfig() (string, string) {
 	if key := os.Getenv("GEMINI_API_KEY"); key != "" {
+		registerSecret(key)
 		return key, "environment"
 	}
 
@@ -729,13 +829,14 @@ func loadConfig() (string, string) {
 	// #nosec G304 - local config file read is intentional
 	if data, err := os.ReadFile(".nano-banana-config.json"); err == nil {
 		if err := json.Unmarshal(data, &config); err == nil && config.GeminiAPIKey != "" {
+			registerSecret(config.GeminiAPIKey)
 			// Auto migrate
 			home, _ := os.UserHomeDir()
 			globalPath := filepath.Join(home, ".nano-banana-config.json")
 			if _, err := os.Stat(globalPath); os.IsNotExist(err) {
 				// #nosec - global path is home-dir relative, migration is safe and intentional
 				_ = os.WriteFile(globalPath, data, 0600)
-				fmt.Fprintln(os.Stderr, "[nano-banana-mcpv2] Automatically migrated local configuration to global:", globalPath)
+				fmt.Fprintln(os.Stderr, "[nano-banana-mcpv2] Automatically migrated local configuration to global:", redactSecrets(globalPath))
 			}
 			return config.GeminiAPIKey, "config_file"
 		}
@@ -747,6 +848,7 @@ func loadConfig() (string, string) {
 	// #nosec G304 - global config file read is intentional
 	if data, err := os.ReadFile(globalPath); err == nil {
 		if err := json.Unmarshal(data, &config); err == nil && config.GeminiAPIKey != "" {
+			registerSecret(config.GeminiAPIKey)
 			return config.GeminiAPIKey, "config_file"
 		}
 	}
@@ -755,6 +857,7 @@ func loadConfig() (string, string) {
 }
 
 func saveConfig(key string) error {
+	registerSecret(key)
 	config := Config{GeminiAPIKey: key}
 	data, err := json.MarshalIndent(config, "", "  ")
 	if err != nil {
@@ -1025,7 +1128,7 @@ type GeminiResponse struct {
 
 func handleGenerateImage(id interface{}, apiKey, prompt string, customModel *string, opts GeminiImageOptions) {
 	model := resolveModel(customModel)
-	url := fmt.Sprintf("%s/v1beta/models/%s:generateContent?key=%s", geminiAPIBaseURL, model, apiKey)
+	reqURL := fmt.Sprintf("%s/v1beta/models/%s:generateContent", geminiAPIBaseURL, model)
 
 	reqPayload, imageSize, err := buildGeminiImageRequest(model, []GeminiPart{
 		{Text: prompt},
@@ -1042,18 +1145,13 @@ func handleGenerateImage(id interface{}, apiKey, prompt string, customModel *str
 		return
 	}
 
-	logMessage("Sending generate_image request to URL: %s, model: %s", url, model)
-	ctx := globalCtx
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	req, err := http.NewRequestWithContext(ctx, "POST", url, bytes.NewBuffer(payloadData))
+	req, err := newGeminiRequest(globalCtx, http.MethodPost, reqURL, bytes.NewBuffer(payloadData), apiKey)
 	if err != nil {
 		logMessage("Internal request creation error: %v", err)
 		sendToolError(id, "Internal request creation error", err.Error())
 		return
 	}
-	req.Header.Set("Content-Type", "application/json")
+	logMessage("Sending generate_image request to URL: %s, model: %s", reqURL, model)
 
 	resp, err := getHTTPClient(imageSize).Do(req)
 	if err != nil {
@@ -1193,7 +1291,7 @@ func handleGenerateImagen(id interface{}, apiKey, prompt string, customModel, as
 	if customModel != nil && *customModel != "" {
 		model = *customModel
 	}
-	url := fmt.Sprintf("%s/v1beta/models/%s:predict?key=%s", geminiAPIBaseURL, model, apiKey)
+	reqURL := fmt.Sprintf("%s/v1beta/models/%s:predict", geminiAPIBaseURL, model)
 
 	reqPayload := ImagenRequest{
 		Instances: []ImagenInstance{
@@ -1219,18 +1317,13 @@ func handleGenerateImagen(id interface{}, apiKey, prompt string, customModel, as
 		return
 	}
 
-	logMessage("Sending generate_imagen request to URL: %s, model: %s", url, model)
-	ctx := globalCtx
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	req, err := http.NewRequestWithContext(ctx, "POST", url, bytes.NewBuffer(payloadData))
+	req, err := newGeminiRequest(globalCtx, http.MethodPost, reqURL, bytes.NewBuffer(payloadData), apiKey)
 	if err != nil {
 		logMessage("Internal request creation error: %v", err)
 		sendToolError(id, "Internal request creation error", err.Error())
 		return
 	}
-	req.Header.Set("Content-Type", "application/json")
+	logMessage("Sending generate_imagen request to URL: %s, model: %s", reqURL, model)
 
 	resp, err := httpClient.Do(req)
 	if err != nil {
@@ -1330,7 +1423,7 @@ func handleGenerateImagen(id interface{}, apiKey, prompt string, customModel, as
 
 func handleEditImage(id interface{}, apiKey, imagePath, prompt string, referenceImages []string, customModel *string, opts GeminiImageOptions) {
 	model := resolveModel(customModel)
-	url := fmt.Sprintf("%s/v1beta/models/%s:generateContent?key=%s", geminiAPIBaseURL, model, apiKey)
+	reqURL := fmt.Sprintf("%s/v1beta/models/%s:generateContent", geminiAPIBaseURL, model)
 
 	// Read and base64 encode the main image
 	// #nosec G304 - reading base image path is intentional and requested by user/client
@@ -1383,18 +1476,13 @@ func handleEditImage(id interface{}, apiKey, imagePath, prompt string, reference
 		return
 	}
 
-	logMessage("Sending edit_image request to URL: %s, model: %s", url, model)
-	ctx := globalCtx
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	req, err := http.NewRequestWithContext(ctx, "POST", url, bytes.NewBuffer(payloadData))
+	req, err := newGeminiRequest(globalCtx, http.MethodPost, reqURL, bytes.NewBuffer(payloadData), apiKey)
 	if err != nil {
 		logMessage("Internal request creation error: %v", err)
 		sendToolError(id, "Internal request creation error", err.Error())
 		return
 	}
-	req.Header.Set("Content-Type", "application/json")
+	logMessage("Sending edit_image request to URL: %s, model: %s", reqURL, model)
 
 	resp, err := getHTTPClient(imageSize).Do(req)
 	if err != nil {
@@ -1580,19 +1668,14 @@ func handleUpscaleImage(id interface{}, apiKey string, imagePaths []string, imag
 		return
 	}
 
-	url := fmt.Sprintf("%s/v1beta/models/%s:generateContent?key=%s", geminiAPIBaseURL, model, apiKey)
-	logMessage("Sending upscale_image request for model: %s, imageSize: %s, inputs: %d", model, targetSize, len(imagePaths))
-	ctx := globalCtx
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	req, err := http.NewRequestWithContext(ctx, "POST", url, bytes.NewBuffer(payloadData))
+	reqURL := fmt.Sprintf("%s/v1beta/models/%s:generateContent", geminiAPIBaseURL, model)
+	req, err := newGeminiRequest(globalCtx, http.MethodPost, reqURL, bytes.NewBuffer(payloadData), apiKey)
 	if err != nil {
 		logMessage("Internal request creation error: %v", err)
 		sendToolError(id, "Internal request creation error", err.Error())
 		return
 	}
-	req.Header.Set("Content-Type", "application/json")
+	logMessage("Sending upscale_image request to URL: %s, model: %s, imageSize: %s, inputs: %d", reqURL, model, targetSize, len(imagePaths))
 
 	resp, err := getHTTPClient(targetSize).Do(req)
 	if err != nil {
@@ -1700,6 +1783,41 @@ func handleUpscaleImage(id interface{}, apiKey string, imagePaths []string, imag
 	})
 }
 
+func validateGeminiAPIKey(ctx context.Context, apiKey string) error {
+	reqURL := fmt.Sprintf("%s/v1beta/models", geminiAPIBaseURL)
+	req, err := newGeminiRequest(ctx, http.MethodGet, reqURL, nil, apiKey)
+	if err != nil {
+		logMessage("Internal request creation error while validating key: %v", err)
+		return fmt.Errorf("Internal request creation error while validating key: %s", redactSecrets(err.Error(), apiKey))
+	}
+	logMessage("Sending models list request to URL: %s", reqURL)
+	resp, err := httpClient.Do(req)
+	if err != nil {
+		logMessage("Models list request failed: %v", err)
+		return fmt.Errorf("Connection error while validating key: %s", redactSecrets(err.Error(), apiKey))
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		bodyBytes, _ := io.ReadAll(resp.Body)
+		logMessage("Models list request failed with status %d: %s", resp.StatusCode, string(bodyBytes))
+		var errResp struct {
+			Error struct {
+				Code    int    `json:"code"`
+				Message string `json:"message"`
+				Status  string `json:"status"`
+			} `json:"error"`
+		}
+		_ = json.Unmarshal(bodyBytes, &errResp)
+		if errResp.Error.Message != "" {
+			return fmt.Errorf("API key validation failed (Status %d): %s", resp.StatusCode, redactSecrets(errResp.Error.Message, apiKey))
+		}
+		return fmt.Errorf("API key validation failed with HTTP status %d", resp.StatusCode)
+	}
+	logMessage("Models list request succeeded with status %d", resp.StatusCode)
+	return nil
+}
+
 func runSetupWizard() {
 	reader := bufio.NewReader(os.Stdin)
 	fmt.Println("🍌 Nano Banana MCP v2 - Interactive Setup Wizard 🍌")
@@ -1712,7 +1830,7 @@ func runSetupWizard() {
 		fmt.Print("Enter your Gemini API key from Google AI Studio: ")
 		input, err := reader.ReadString('\n')
 		if err != nil {
-			fmt.Printf("❌ Error reading input: %v\n", err)
+			fmt.Printf("❌ Error reading input: %s\n", redactSecrets(err.Error()))
 			os.Exit(1)
 		}
 		apiKey = strings.TrimSpace(input)
@@ -1724,30 +1842,9 @@ func runSetupWizard() {
 	}
 
 	fmt.Println("\n🔍 Validating your API key against Google AI Studio API...")
-	
-	url := fmt.Sprintf("%s/v1beta/models?key=%s", geminiAPIBaseURL, apiKey)
-	resp, err := httpClient.Get(url)
-	if err != nil {
-		fmt.Printf("❌ Connection error while validating key: %v\n", err)
-		os.Exit(1)
-	}
-	defer resp.Body.Close()
 
-	if resp.StatusCode != http.StatusOK {
-		bodyBytes, _ := io.ReadAll(resp.Body)
-		var errResp struct {
-			Error struct {
-				Code    int    `json:"code"`
-				Message string `json:"message"`
-				Status  string `json:"status"`
-			} `json:"error"`
-		}
-		_ = json.Unmarshal(bodyBytes, &errResp)
-		if errResp.Error.Message != "" {
-			fmt.Printf("❌ API key validation failed (Status %d): %s\n", resp.StatusCode, errResp.Error.Message)
-		} else {
-			fmt.Printf("❌ API key validation failed with HTTP status %d\n", resp.StatusCode)
-		}
+	if err := validateGeminiAPIKey(globalCtx, apiKey); err != nil {
+		fmt.Printf("❌ %s\n", redactSecrets(err.Error(), apiKey))
 		os.Exit(1)
 	}
 
@@ -1755,11 +1852,11 @@ func runSetupWizard() {
 
 	fmt.Println("\n💾 Saving configuration...")
 	if err := saveConfig(apiKey); err != nil {
-		fmt.Printf("❌ Failed to save configuration: %v\n", err)
+		fmt.Printf("❌ Failed to save configuration: %s\n", redactSecrets(err.Error(), apiKey))
 		os.Exit(1)
 	}
 
 	home, _ := os.UserHomeDir()
 	globalPath := filepath.Join(home, ".nano-banana-config.json")
-	fmt.Printf("🎉 Setup completed successfully! Key saved to: %s\n", globalPath)
+	fmt.Printf("🎉 Setup completed successfully! Key saved to: %s\n", redactSecrets(globalPath, apiKey))
 }
