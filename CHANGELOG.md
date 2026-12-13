@@ -7,10 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-12
+
 ### Added
-- **Pull request CI**: Added `.github/workflows/ci.yml`. Pull requests into any base branch (including `main` and `dev`) and pushes to `main` and `dev` now run `go mod download`, `go vet ./...`, and `go build` with the Go version from `go.mod` (1.22). The release workflow remains tag-only.
+- **Nano Banana 3 (`gemini-nano-banana-3`) capabilities**: Added optional `imageSize` (`1K`, `2K`, `4K`, `8K`), `thinkingLevel` (`minimal`, `medium`, `high`), native alpha transparency `background` (`auto`, `opaque`, `transparent`), Google Search `grounding`, and extended aspect ratios (`1:4`, `4:1`, `1:8`, `8:1`) to `generate_image`, `edit_image`, and `continue_editing`.
+- **Direct image upscaling (`upscale_image`)**: Added a new `gemini-nano-banana-3`-only MCP tool supporting 1 to 14 input images (`imagePath` / `imagePaths`) and `imageSize` (`2K` default, `4K`, `8K`) via `imageConfig.task = "UPSCALE"` with image-only input.
+- **Model capability gating**: Unsupported parameters for older/non-NB3 models now return a clear MCP tool error naming the unsupported parameter rather than sending requests that fail with HTTP 400. When no new parameters are passed, request payloads remain identical to previous versions.
+- **MIME-matched file extensions & extended 4K/8K timeout**: Saved Gemini outputs now match the returned MIME type (`.png`, `.jpg`, `.webp`, `.gif`, defaulting to `.png` for transparent outputs), and `4K`/`8K` requests automatically use a 300-second HTTP timeout.
+- **Unit test suite**: Added `main_test.go` with `net/http/httptest` stubbing (no live API calls or keys) covering model resolution, backward-compatible request serialization, capability gating, upscaling, timeouts, and MIME/extension handling.
+- **Pull request CI**: Added `.github/workflows/ci.yml`. Pull requests into any base branch (including `main` and `dev`) and pushes to `main` and `dev` now run `go mod download`, `go vet ./...`, `go test ./...`, and `go build` with the Go version from `go.mod` (1.22). The release workflow remains tag-only.
 
 ### Changed
+- **Default Gemini image model changed to `gemini-nano-banana-3`**: `generate_image`, `edit_image`, and `continue_editing` now default to `gemini-nano-banana-3` instead of `gemini-3.1-flash-image`. To keep the previous default, set `GEMINI_IMAGE_MODEL=gemini-3.1-flash-image` or pass `model: "gemini-3.1-flash-image"` explicitly. No config or storage schema changes were made, so existing `~/.nano-banana-config.json` files and environment variables continue working unchanged. `generate_imagen` and its `imagen-4.0-generate-001` default are unchanged.
+- **`get_configuration_status` reports default model**: Now includes the resolved default Gemini image model alongside token status.
 - **Build dependencies updated**: Bumped the release workflow to `actions/setup-go` v7 and made it read the Go version from `go.mod`. The minimum Go version remains 1.22.
 - **Docker base images updated**: The builder now uses `golang:1.25-alpine`, and the runtime uses `alpine:3.25`.
 
