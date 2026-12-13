@@ -20,8 +20,10 @@ import (
 )
 
 const (
-	ServerName    = "nano-banana-mcpv2"
-	ServerVersion = "0.1.2"
+	ServerName              = "nano-banana-mcpv2"
+	ServerVersion           = "0.2.0"
+	DefaultGeminiImageModel = "gemini-nano-banana-3"
+	longHTTPTimeout         = 300 * time.Second
 )
 
 type Config struct {
@@ -63,10 +65,12 @@ type InputSchema struct {
 
 // Global State
 var (
-	lastImagePath string
-	httpClient    = &http.Client{Timeout: 60 * time.Second}
-	logFile       *os.File
-	globalCtx     context.Context
+	lastImagePath    string
+	httpClient       = &http.Client{Timeout: 60 * time.Second}
+	logFile          *os.File
+	globalCtx        context.Context
+	geminiAPIBaseURL = "https://generativelanguage.googleapis.com"
+	outputWriter     io.Writer = os.Stdout
 )
 
 func main() {
@@ -162,8 +166,8 @@ func sendResponse(id interface{}, result interface{}) {
 		return
 	}
 	logMessage("Sending response: %s", string(data))
-	_, _ = os.Stdout.Write(data)
-	_, _ = os.Stdout.Write([]byte("\n"))
+	_, _ = outputWriter.Write(data)
+	_, _ = outputWriter.Write([]byte("\n"))
 }
 
 func sendError(id interface{}, code int, message string, data interface{}) {
@@ -183,8 +187,8 @@ func sendError(id interface{}, code int, message string, data interface{}) {
 		return
 	}
 	logMessage("Sending error response: %s", string(respData))
-	_, _ = os.Stdout.Write(respData)
-	_, _ = os.Stdout.Write([]byte("\n"))
+	_, _ = outputWriter.Write(respData)
+	_, _ = outputWriter.Write([]byte("\n"))
 }
 
 func sendToolError(id interface{}, message string, data interface{}) {
@@ -283,12 +287,31 @@ func getToolsList() []Tool {
 					},
 					"model": map[string]interface{}{
 						"type":        "string",
-						"description": "Optional model name to use (e.g., 'gemini-3.1-flash-image'). Defaults to GEMINI_IMAGE_MODEL environment variable or 'gemini-3.1-flash-image'.",
+						"description": "Optional model name to use (e.g., 'gemini-nano-banana-3', 'gemini-nano-banana-2.1', 'gemini-3.1-flash-image', 'gemini-3-pro-image'). Defaults to GEMINI_IMAGE_MODEL environment variable or 'gemini-nano-banana-3'.",
 					},
 					"aspectRatio": map[string]interface{}{
 						"type":        "string",
-						"description": "Optional aspect ratio for the generated image. Defaults to '1:1'.",
-						"enum":        []string{"1:1", "16:9", "9:16", "4:3", "3:4"},
+						"description": "Optional aspect ratio for the generated image. Defaults to '1:1'. Ratios '1:4', '4:1', '1:8', and '8:1' are supported on Nano Banana 3, 2.1, 2, and 2 Lite.",
+						"enum":        []string{"1:1", "16:9", "9:16", "4:3", "3:4", "1:4", "4:1", "1:8", "8:1"},
+					},
+					"imageSize": map[string]interface{}{
+						"type":        "string",
+						"description": "Optional output resolution ('1K', '2K', '4K', or '8K'). '8K' is only supported on gemini-nano-banana-3 (and may take up to several minutes). '1K'-'4K' are supported on Nano Banana 3, 2.1, 2, and Pro.",
+						"enum":        []string{"1K", "2K", "4K", "8K"},
+					},
+					"thinkingLevel": map[string]interface{}{
+						"type":        "string",
+						"description": "Optional reasoning depth ('minimal', 'medium', or 'high'). Only supported on gemini-nano-banana-3 (model default is 'medium').",
+						"enum":        []string{"minimal", "medium", "high"},
+					},
+					"background": map[string]interface{}{
+						"type":        "string",
+						"description": "Optional background transparency mode ('auto', 'opaque', or 'transparent'). Only supported on gemini-nano-banana-3; 'transparent' outputs a PNG with alpha transparency.",
+						"enum":        []string{"auto", "opaque", "transparent"},
+					},
+					"grounding": map[string]interface{}{
+						"type":        "boolean",
+						"description": "Optional boolean to enable Google Search grounding. Supported on gemini-nano-banana-3, gemini-nano-banana-2.1, gemini-3.1-flash-image, and gemini-3-pro-image.",
 					},
 				},
 				Required: []string{"prompt"},
@@ -344,19 +367,38 @@ func getToolsList() []Tool {
 					},
 					"referenceImages": map[string]interface{}{
 						"type":        "array",
-						"description": "Optional array of file paths to additional reference images to use during editing",
+						"description": "Optional array of file paths to additional reference images to use during editing (up to 14 on gemini-nano-banana-3)",
 						"items": map[string]interface{}{
 							"type": "string",
 						},
 					},
 					"model": map[string]interface{}{
 						"type":        "string",
-						"description": "Optional model name to use. Defaults to GEMINI_IMAGE_MODEL environment variable or 'gemini-3.1-flash-image'.",
+						"description": "Optional model name to use. Defaults to GEMINI_IMAGE_MODEL environment variable or 'gemini-nano-banana-3'.",
 					},
 					"aspectRatio": map[string]interface{}{
 						"type":        "string",
-						"description": "Optional aspect ratio for the output image. Defaults to '1:1'.",
-						"enum":        []string{"1:1", "16:9", "9:16", "4:3", "3:4"},
+						"description": "Optional aspect ratio for the output image. Defaults to '1:1'. Ratios '1:4', '4:1', '1:8', and '8:1' are supported on Nano Banana 3, 2.1, 2, and 2 Lite.",
+						"enum":        []string{"1:1", "16:9", "9:16", "4:3", "3:4", "1:4", "4:1", "1:8", "8:1"},
+					},
+					"imageSize": map[string]interface{}{
+						"type":        "string",
+						"description": "Optional output resolution ('1K', '2K', '4K', or '8K'). '8K' is only supported on gemini-nano-banana-3. '1K'-'4K' are supported on Nano Banana 3, 2.1, 2, and Pro.",
+						"enum":        []string{"1K", "2K", "4K", "8K"},
+					},
+					"thinkingLevel": map[string]interface{}{
+						"type":        "string",
+						"description": "Optional reasoning depth ('minimal', 'medium', or 'high'). Only supported on gemini-nano-banana-3.",
+						"enum":        []string{"minimal", "medium", "high"},
+					},
+					"background": map[string]interface{}{
+						"type":        "string",
+						"description": "Optional background transparency mode ('auto', 'opaque', or 'transparent'). Only supported on gemini-nano-banana-3; 'transparent' outputs PNG with alpha channel.",
+						"enum":        []string{"auto", "opaque", "transparent"},
+					},
+					"grounding": map[string]interface{}{
+						"type":        "boolean",
+						"description": "Optional boolean to enable Google Search grounding. Supported on gemini-nano-banana-3, gemini-nano-banana-2.1, gemini-3.1-flash-image, and gemini-3-pro-image.",
 					},
 				},
 				Required: []string{"imagePath", "prompt"},
@@ -374,17 +416,72 @@ func getToolsList() []Tool {
 					},
 					"referenceImages": map[string]interface{}{
 						"type":        "array",
-						"description": "Optional array of file paths to additional reference images to use during editing",
+						"description": "Optional array of file paths to additional reference images to use during editing (up to 14 on gemini-nano-banana-3)",
 						"items": map[string]interface{}{
 							"type": "string",
 						},
 					},
 					"model": map[string]interface{}{
 						"type":        "string",
-						"description": "Optional model name to use. Defaults to GEMINI_IMAGE_MODEL environment variable or 'gemini-3.1-flash-image'.",
+						"description": "Optional model name to use. Defaults to GEMINI_IMAGE_MODEL environment variable or 'gemini-nano-banana-3'.",
+					},
+					"aspectRatio": map[string]interface{}{
+						"type":        "string",
+						"description": "Optional aspect ratio for the output image. Ratios '1:4', '4:1', '1:8', and '8:1' are supported on Nano Banana 3, 2.1, 2, and 2 Lite.",
+						"enum":        []string{"1:1", "16:9", "9:16", "4:3", "3:4", "1:4", "4:1", "1:8", "8:1"},
+					},
+					"imageSize": map[string]interface{}{
+						"type":        "string",
+						"description": "Optional output resolution ('1K', '2K', '4K', or '8K'). '8K' is only supported on gemini-nano-banana-3. '1K'-'4K' are supported on Nano Banana 3, 2.1, 2, and Pro.",
+						"enum":        []string{"1K", "2K", "4K", "8K"},
+					},
+					"thinkingLevel": map[string]interface{}{
+						"type":        "string",
+						"description": "Optional reasoning depth ('minimal', 'medium', or 'high'). Only supported on gemini-nano-banana-3.",
+						"enum":        []string{"minimal", "medium", "high"},
+					},
+					"background": map[string]interface{}{
+						"type":        "string",
+						"description": "Optional background transparency mode ('auto', 'opaque', or 'transparent'). Only supported on gemini-nano-banana-3; 'transparent' outputs PNG with alpha channel.",
+						"enum":        []string{"auto", "opaque", "transparent"},
+					},
+					"grounding": map[string]interface{}{
+						"type":        "boolean",
+						"description": "Optional boolean to enable Google Search grounding. Supported on gemini-nano-banana-3, gemini-nano-banana-2.1, gemini-3.1-flash-image, and gemini-3-pro-image.",
 					},
 				},
 				Required: []string{"prompt"},
+			},
+		},
+		{
+			Name:        "upscale_image",
+			Description: "Directly upscale 1 to 14 existing images using Gemini Nano Banana 3 (gemini-nano-banana-3 only) to 2K (default), 4K, or 8K while preserving composition and aspect ratio.",
+			InputSchema: InputSchema{
+				Type: "object",
+				Properties: map[string]interface{}{
+					"imagePath": map[string]interface{}{
+						"type":        "string",
+						"description": "Full file path to a single image to upscale (alternative to imagePaths)",
+					},
+					"imagePaths": map[string]interface{}{
+						"type":        "array",
+						"description": "Array of 1 to 14 local file paths of images to upscale",
+						"items": map[string]interface{}{
+							"type": "string",
+						},
+						"minItems": 1,
+						"maxItems": 14,
+					},
+					"imageSize": map[string]interface{}{
+						"type":        "string",
+						"description": "Target upscale resolution ('2K', '4K', or '8K'). Defaults to '2K'. '4K' and '8K' use an extended HTTP timeout (300s+).",
+						"enum":        []string{"2K", "4K", "8K"},
+					},
+					"model": map[string]interface{}{
+						"type":        "string",
+						"description": "Optional model name. Must be 'gemini-nano-banana-3' (default).",
+					},
+				},
 			},
 		},
 		{
@@ -452,11 +549,12 @@ func handleToolCall(id interface{}, toolName string, arguments json.RawMessage) 
 				sourceInfo = "\n📍 Source: Configuration file (~/.nano-banana-config.json)"
 			}
 		}
+		modelInfo := fmt.Sprintf("\n🤖 Default Gemini image model: %s", resolveModel(nil))
 		sendResponse(id, map[string]interface{}{
 			"content": []map[string]interface{}{
 				{
 					"type": "text",
-					"text": statusText + sourceInfo,
+					"text": statusText + sourceInfo + modelInfo,
 				},
 			},
 		})
@@ -472,15 +570,25 @@ func handleToolCall(id interface{}, toolName string, arguments json.RawMessage) 
 	switch toolName {
 	case "generate_image":
 		var args struct {
-			Prompt      string  `json:"prompt"`
-			Model       *string `json:"model"`
-			AspectRatio *string `json:"aspectRatio"`
+			Prompt        string  `json:"prompt"`
+			Model         *string `json:"model"`
+			AspectRatio   *string `json:"aspectRatio"`
+			ImageSize     *string `json:"imageSize"`
+			ThinkingLevel *string `json:"thinkingLevel"`
+			Background    *string `json:"background"`
+			Grounding     *bool   `json:"grounding"`
 		}
 		if err := json.Unmarshal(arguments, &args); err != nil {
 			sendError(id, -32602, "Invalid arguments", err.Error())
 			return
 		}
-		handleGenerateImage(id, apiKey, args.Prompt, args.Model, args.AspectRatio)
+		handleGenerateImage(id, apiKey, args.Prompt, args.Model, GeminiImageOptions{
+			AspectRatio:   args.AspectRatio,
+			ImageSize:     args.ImageSize,
+			ThinkingLevel: args.ThinkingLevel,
+			Background:    args.Background,
+			Grounding:     args.Grounding,
+		})
 
 	case "generate_imagen":
 		var args struct {
@@ -503,18 +611,33 @@ func handleToolCall(id interface{}, toolName string, arguments json.RawMessage) 
 			ReferenceImages []string  `json:"referenceImages"`
 			Model           *string   `json:"model"`
 			AspectRatio     *string   `json:"aspectRatio"`
+			ImageSize       *string   `json:"imageSize"`
+			ThinkingLevel   *string   `json:"thinkingLevel"`
+			Background      *string   `json:"background"`
+			Grounding       *bool     `json:"grounding"`
 		}
 		if err := json.Unmarshal(arguments, &args); err != nil {
 			sendError(id, -32602, "Invalid arguments", err.Error())
 			return
 		}
-		handleEditImage(id, apiKey, args.ImagePath, args.Prompt, args.ReferenceImages, args.Model, args.AspectRatio)
+		handleEditImage(id, apiKey, args.ImagePath, args.Prompt, args.ReferenceImages, args.Model, GeminiImageOptions{
+			AspectRatio:   args.AspectRatio,
+			ImageSize:     args.ImageSize,
+			ThinkingLevel: args.ThinkingLevel,
+			Background:    args.Background,
+			Grounding:     args.Grounding,
+		})
 
 	case "continue_editing":
 		var args struct {
 			Prompt          string   `json:"prompt"`
 			ReferenceImages []string `json:"referenceImages"`
 			Model           *string  `json:"model"`
+			AspectRatio     *string  `json:"aspectRatio"`
+			ImageSize       *string  `json:"imageSize"`
+			ThinkingLevel   *string  `json:"thinkingLevel"`
+			Background      *string  `json:"background"`
+			Grounding       *bool    `json:"grounding"`
 		}
 		if err := json.Unmarshal(arguments, &args); err != nil {
 			sendError(id, -32602, "Invalid arguments", err.Error())
@@ -528,7 +651,35 @@ func handleToolCall(id interface{}, toolName string, arguments json.RawMessage) 
 			sendToolError(id, fmt.Sprintf("Last image file not found at: %s. Please generate a new image.", lastImagePath), nil)
 			return
 		}
-		handleEditImage(id, apiKey, lastImagePath, args.Prompt, args.ReferenceImages, args.Model, nil)
+		handleEditImage(id, apiKey, lastImagePath, args.Prompt, args.ReferenceImages, args.Model, GeminiImageOptions{
+			AspectRatio:   args.AspectRatio,
+			ImageSize:     args.ImageSize,
+			ThinkingLevel: args.ThinkingLevel,
+			Background:    args.Background,
+			Grounding:     args.Grounding,
+		})
+
+	case "upscale_image":
+		var args struct {
+			ImagePath  string   `json:"imagePath"`
+			ImagePaths []string `json:"imagePaths"`
+			ImageSize  *string  `json:"imageSize"`
+			Model      *string  `json:"model"`
+		}
+		if err := json.Unmarshal(arguments, &args); err != nil {
+			sendError(id, -32602, "Invalid arguments", err.Error())
+			return
+		}
+		var paths []string
+		if p := strings.TrimSpace(args.ImagePath); p != "" {
+			paths = append(paths, p)
+		}
+		for _, p := range args.ImagePaths {
+			if trimmed := strings.TrimSpace(p); trimmed != "" {
+				paths = append(paths, trimmed)
+			}
+		}
+		handleUpscaleImage(id, apiKey, paths, args.ImageSize, args.Model)
 
 	case "get_last_image_info":
 		if lastImagePath == "" {
@@ -623,10 +774,10 @@ func resolveModel(customModel *string) string {
 	if customModel != nil && strings.TrimSpace(*customModel) != "" {
 		return strings.TrimSpace(*customModel)
 	}
-	if envModel := os.Getenv("GEMINI_IMAGE_MODEL"); envModel != "" {
-		return strings.TrimSpace(envModel)
+	if envModel := strings.TrimSpace(os.Getenv("GEMINI_IMAGE_MODEL")); envModel != "" {
+		return envModel
 	}
-	return "gemini-3.1-flash-image"
+	return DefaultGeminiImageModel
 }
 
 func getImagesDirectory() string {
@@ -659,6 +810,75 @@ func getMimeType(filePath string) string {
 	}
 }
 
+func extensionForMimeType(mimeType string) string {
+	mt := strings.ToLower(strings.TrimSpace(strings.Split(mimeType, ";")[0]))
+	switch mt {
+	case "image/png":
+		return ".png"
+	case "image/jpeg", "image/jpg":
+		return ".jpg"
+	case "image/webp":
+		return ".webp"
+	case "image/gif":
+		return ".gif"
+	default:
+		return ".png"
+	}
+}
+
+func getHTTPClient(imageSize string) *http.Client {
+	if imageSize == "4K" || imageSize == "8K" {
+		if httpClient.Timeout > 0 && httpClient.Timeout < longHTTPTimeout {
+			clientCopy := *httpClient
+			clientCopy.Timeout = longHTTPTimeout
+			return &clientCopy
+		}
+	}
+	return httpClient
+}
+
+func isNanoBanana3(model string) bool {
+	return model == DefaultGeminiImageModel
+}
+
+func isNewAspectRatio(ratio string) bool {
+	switch ratio {
+	case "1:4", "4:1", "1:8", "8:1":
+		return true
+	default:
+		return false
+	}
+}
+
+func supportsNewAspectRatio(model string) bool {
+	switch model {
+	case "gemini-nano-banana-3", "gemini-nano-banana-2.1", "gemini-3.1-flash-image", "gemini-3.1-flash-lite-image":
+		return true
+	default:
+		return false
+	}
+}
+
+func supportsImageSize(model, size string) bool {
+	switch model {
+	case "gemini-nano-banana-3":
+		return size == "1K" || size == "2K" || size == "4K" || size == "8K"
+	case "gemini-nano-banana-2.1", "gemini-3.1-flash-image", "gemini-3-pro-image":
+		return size == "1K" || size == "2K" || size == "4K"
+	default:
+		return false
+	}
+}
+
+func supportsGrounding(model string) bool {
+	switch model {
+	case "gemini-nano-banana-3", "gemini-nano-banana-2.1", "gemini-3.1-flash-image", "gemini-3-pro-image":
+		return true
+	default:
+		return false
+	}
+}
+
 // REST call payloads
 type GeminiPart struct {
 	Text       string      `json:"text,omitempty"`
@@ -676,16 +896,117 @@ type GeminiContent struct {
 
 type ImageConfig struct {
 	AspectRatio string `json:"aspectRatio,omitempty"`
+	ImageSize   string `json:"imageSize,omitempty"`
+	Background  string `json:"background,omitempty"`
+	Task        string `json:"task,omitempty"`
+}
+
+type ThinkingConfig struct {
+	ThinkingLevel string `json:"thinkingLevel,omitempty"`
+}
+
+type GeminiTool struct {
+	GoogleSearch *struct{} `json:"google_search,omitempty"`
 }
 
 type GeminiGenerationConfig struct {
-	ResponseModalities []string     `json:"responseModalities,omitempty"`
-	ImageConfig        *ImageConfig `json:"imageConfig,omitempty"`
+	ResponseModalities []string        `json:"responseModalities,omitempty"`
+	ImageConfig        *ImageConfig    `json:"imageConfig,omitempty"`
+	ThinkingConfig     *ThinkingConfig `json:"thinkingConfig,omitempty"`
 }
 
 type GeminiRequest struct {
-	Contents         GeminiContent           `json:"contents"`
-	GenerationConfig GeminiGenerationConfig  `json:"generationConfig"`
+	Contents         GeminiContent          `json:"contents"`
+	GenerationConfig GeminiGenerationConfig `json:"generationConfig"`
+	Tools            []GeminiTool           `json:"tools,omitempty"`
+}
+
+type GeminiImageOptions struct {
+	AspectRatio   *string
+	ImageSize     *string
+	ThinkingLevel *string
+	Background    *string
+	Grounding     *bool
+}
+
+func buildGeminiImageRequest(model string, parts []GeminiPart, opts GeminiImageOptions) (GeminiRequest, string, error) {
+	reqPayload := GeminiRequest{
+		Contents: GeminiContent{
+			Parts: parts,
+		},
+		GenerationConfig: GeminiGenerationConfig{
+			ResponseModalities: []string{"IMAGE"},
+		},
+	}
+
+	var imgCfg ImageConfig
+	hasImgCfg := false
+	normalizedSize := ""
+
+	if opts.AspectRatio != nil && strings.TrimSpace(*opts.AspectRatio) != "" {
+		ar := strings.TrimSpace(*opts.AspectRatio)
+		if isNewAspectRatio(ar) && !supportsNewAspectRatio(model) {
+			return reqPayload, "", fmt.Errorf("aspectRatio %q is not supported by model %q (supported on gemini-nano-banana-3, gemini-nano-banana-2.1, gemini-3.1-flash-image, gemini-3.1-flash-lite-image)", ar, model)
+		}
+		imgCfg.AspectRatio = ar
+		hasImgCfg = true
+	}
+
+	if opts.ImageSize != nil && strings.TrimSpace(*opts.ImageSize) != "" {
+		sz := strings.ToUpper(strings.TrimSpace(*opts.ImageSize))
+		if sz != "1K" && sz != "2K" && sz != "4K" && sz != "8K" {
+			return reqPayload, "", fmt.Errorf("invalid imageSize %q: must be one of 1K, 2K, 4K, 8K", *opts.ImageSize)
+		}
+		if !supportsImageSize(model, sz) {
+			if sz == "8K" {
+				return reqPayload, "", fmt.Errorf("imageSize %q is only supported by %s (got model %q)", sz, DefaultGeminiImageModel, model)
+			}
+			return reqPayload, "", fmt.Errorf("imageSize is not supported by model %q (supported on gemini-nano-banana-3, gemini-nano-banana-2.1, gemini-3.1-flash-image, gemini-3-pro-image)", model)
+		}
+		imgCfg.ImageSize = sz
+		normalizedSize = sz
+		hasImgCfg = true
+	}
+
+	if opts.Background != nil && strings.TrimSpace(*opts.Background) != "" {
+		bg := strings.ToLower(strings.TrimSpace(*opts.Background))
+		if bg != "auto" && bg != "opaque" && bg != "transparent" {
+			return reqPayload, "", fmt.Errorf("invalid background %q: must be one of auto, opaque, transparent", *opts.Background)
+		}
+		if !isNanoBanana3(model) {
+			return reqPayload, "", fmt.Errorf("background is only supported by %s (got model %q)", DefaultGeminiImageModel, model)
+		}
+		imgCfg.Background = bg
+		hasImgCfg = true
+	}
+
+	if opts.ThinkingLevel != nil && strings.TrimSpace(*opts.ThinkingLevel) != "" {
+		tl := strings.ToLower(strings.TrimSpace(*opts.ThinkingLevel))
+		if tl != "minimal" && tl != "medium" && tl != "high" {
+			return reqPayload, "", fmt.Errorf("invalid thinkingLevel %q: must be one of minimal, medium, high", *opts.ThinkingLevel)
+		}
+		if !isNanoBanana3(model) {
+			return reqPayload, "", fmt.Errorf("thinkingLevel is only supported by %s (got model %q)", DefaultGeminiImageModel, model)
+		}
+		reqPayload.GenerationConfig.ThinkingConfig = &ThinkingConfig{
+			ThinkingLevel: strings.ToUpper(tl),
+		}
+	}
+
+	if opts.Grounding != nil && *opts.Grounding {
+		if !supportsGrounding(model) {
+			return reqPayload, "", fmt.Errorf("grounding is not supported by model %q (supported on gemini-nano-banana-3, gemini-nano-banana-2.1, gemini-3.1-flash-image, gemini-3-pro-image)", model)
+		}
+		reqPayload.Tools = []GeminiTool{
+			{GoogleSearch: &struct{}{}},
+		}
+	}
+
+	if hasImgCfg {
+		reqPayload.GenerationConfig.ImageConfig = &imgCfg
+	}
+
+	return reqPayload, normalizedSize, nil
 }
 
 type GeminiResponse struct {
@@ -702,25 +1023,16 @@ type GeminiResponse struct {
 	} `json:"candidates"`
 }
 
-func handleGenerateImage(id interface{}, apiKey, prompt string, customModel, aspectRatio *string) {
+func handleGenerateImage(id interface{}, apiKey, prompt string, customModel *string, opts GeminiImageOptions) {
 	model := resolveModel(customModel)
-	url := fmt.Sprintf("https://generativelanguage.googleapis.com/v1beta/models/%s:generateContent?key=%s", model, apiKey)
+	url := fmt.Sprintf("%s/v1beta/models/%s:generateContent?key=%s", geminiAPIBaseURL, model, apiKey)
 
-	reqPayload := GeminiRequest{
-		Contents: GeminiContent{
-			Parts: []GeminiPart{
-				{Text: prompt},
-			},
-		},
-		GenerationConfig: GeminiGenerationConfig{
-			ResponseModalities: []string{"IMAGE"},
-		},
-	}
-
-	if aspectRatio != nil && *aspectRatio != "" {
-		reqPayload.GenerationConfig.ImageConfig = &ImageConfig{
-			AspectRatio: *aspectRatio,
-		}
+	reqPayload, imageSize, err := buildGeminiImageRequest(model, []GeminiPart{
+		{Text: prompt},
+	}, opts)
+	if err != nil {
+		sendToolError(id, err.Error(), nil)
+		return
 	}
 
 	payloadData, err := json.Marshal(reqPayload)
@@ -743,7 +1055,7 @@ func handleGenerateImage(id interface{}, apiKey, prompt string, customModel, asp
 	}
 	req.Header.Set("Content-Type", "application/json")
 
-	resp, err := httpClient.Do(req)
+	resp, err := getHTTPClient(imageSize).Do(req)
 	if err != nil {
 		logMessage("HTTP request failed: %v", err)
 		sendToolError(id, "HTTP request failed", err.Error())
@@ -786,7 +1098,12 @@ func handleGenerateImage(id interface{}, apiKey, prompt string, customModel, asp
 				timestamp := time.Now().Format("20060102-150405")
 				// #nosec G404 - weak random is sufficient for filename random identifier
 				randomId := fmt.Sprintf("%06d", rand.Intn(1000000))
-				fileName := fmt.Sprintf("generated-%s-%s.png", timestamp, randomId)
+				mimeType := part.InlineData.MimeType
+				if mimeType == "" && reqPayload.GenerationConfig.ImageConfig != nil && reqPayload.GenerationConfig.ImageConfig.Background == "transparent" {
+					mimeType = "image/png"
+				}
+				ext := extensionForMimeType(mimeType)
+				fileName := fmt.Sprintf("generated-%s-%s%s", timestamp, randomId, ext)
 				filePath := filepath.Join(imagesDir, fileName)
 
 				decodedBytes, decodeErr := base64.StdEncoding.DecodeString(part.InlineData.Data)
@@ -805,7 +1122,7 @@ func handleGenerateImage(id interface{}, apiKey, prompt string, customModel, asp
 				content = append(content, map[string]interface{}{
 					"type":     "image",
 					"data":     part.InlineData.Data,
-					"mimeType": part.InlineData.MimeType,
+					"mimeType": mimeType,
 				})
 			}
 		}
@@ -876,7 +1193,7 @@ func handleGenerateImagen(id interface{}, apiKey, prompt string, customModel, as
 	if customModel != nil && *customModel != "" {
 		model = *customModel
 	}
-	url := fmt.Sprintf("https://generativelanguage.googleapis.com/v1beta/models/%s:predict?key=%s", model, apiKey)
+	url := fmt.Sprintf("%s/v1beta/models/%s:predict?key=%s", geminiAPIBaseURL, model, apiKey)
 
 	reqPayload := ImagenRequest{
 		Instances: []ImagenInstance{
@@ -1011,9 +1328,9 @@ func handleGenerateImagen(id interface{}, apiKey, prompt string, customModel, as
 	})
 }
 
-func handleEditImage(id interface{}, apiKey, imagePath, prompt string, referenceImages []string, customModel, aspectRatio *string) {
+func handleEditImage(id interface{}, apiKey, imagePath, prompt string, referenceImages []string, customModel *string, opts GeminiImageOptions) {
 	model := resolveModel(customModel)
-	url := fmt.Sprintf("https://generativelanguage.googleapis.com/v1beta/models/%s:generateContent?key=%s", model, apiKey)
+	url := fmt.Sprintf("%s/v1beta/models/%s:generateContent?key=%s", geminiAPIBaseURL, model, apiKey)
 
 	// Read and base64 encode the main image
 	// #nosec G304 - reading base image path is intentional and requested by user/client
@@ -1053,19 +1370,10 @@ func handleEditImage(id interface{}, apiKey, imagePath, prompt string, reference
 	// Append text prompt last
 	parts = append(parts, GeminiPart{Text: prompt})
 
-	reqPayload := GeminiRequest{
-		Contents: GeminiContent{
-			Parts: parts,
-		},
-		GenerationConfig: GeminiGenerationConfig{
-			ResponseModalities: []string{"IMAGE"},
-		},
-	}
-
-	if aspectRatio != nil && *aspectRatio != "" {
-		reqPayload.GenerationConfig.ImageConfig = &ImageConfig{
-			AspectRatio: *aspectRatio,
-		}
+	reqPayload, imageSize, err := buildGeminiImageRequest(model, parts, opts)
+	if err != nil {
+		sendToolError(id, err.Error(), nil)
+		return
 	}
 
 	payloadData, err := json.Marshal(reqPayload)
@@ -1088,7 +1396,7 @@ func handleEditImage(id interface{}, apiKey, imagePath, prompt string, reference
 	}
 	req.Header.Set("Content-Type", "application/json")
 
-	resp, err := httpClient.Do(req)
+	resp, err := getHTTPClient(imageSize).Do(req)
 	if err != nil {
 		logMessage("HTTP request failed: %v", err)
 		sendToolError(id, "HTTP request failed", err.Error())
@@ -1131,7 +1439,206 @@ func handleEditImage(id interface{}, apiKey, imagePath, prompt string, reference
 				timestamp := time.Now().Format("20060102-150405")
 				// #nosec G404 - weak random is sufficient for filename random identifier
 				randomId := fmt.Sprintf("%06d", rand.Intn(1000000))
-				fileName := fmt.Sprintf("edited-%s-%s.png", timestamp, randomId)
+				mimeType := part.InlineData.MimeType
+				if mimeType == "" && reqPayload.GenerationConfig.ImageConfig != nil && reqPayload.GenerationConfig.ImageConfig.Background == "transparent" {
+					mimeType = "image/png"
+				}
+				ext := extensionForMimeType(mimeType)
+				fileName := fmt.Sprintf("edited-%s-%s%s", timestamp, randomId, ext)
+				filePath := filepath.Join(imagesDir, fileName)
+
+				decodedBytes, decodeErr := base64.StdEncoding.DecodeString(part.InlineData.Data)
+				if decodeErr != nil {
+					saveErrors = append(saveErrors, fmt.Sprintf("Base64 decoding failed: %v", decodeErr))
+				} else {
+					// #nosec G306 - generated image files must be user-viewable (0644)
+					if err := os.WriteFile(filePath, decodedBytes, 0644); err != nil {
+						saveErrors = append(saveErrors, fmt.Sprintf("Failed to write image file: %v", err))
+					} else {
+						savedFiles = append(savedFiles, filePath)
+						lastImagePath = filePath
+					}
+				}
+
+				content = append(content, map[string]interface{}{
+					"type":     "image",
+					"data":     part.InlineData.Data,
+					"mimeType": mimeType,
+				})
+			}
+		}
+	}
+
+	statusText := fmt.Sprintf("🎨 Image edited with nano-banana (%s)!\n\nOriginal: %s\nEdit prompt: \"%s\"", model, imagePath, prompt)
+	if textContent != "" {
+		statusText += fmt.Sprintf("\n\nDescription: %s", textContent)
+	}
+
+	if len(geminiResp.Candidates) == 0 {
+		statusText += "\n\n⚠️ Note: No response candidates were returned by the model. The request may have been blocked by safety filters."
+	} else if !hasImage {
+		statusText += "\n\n⚠️ Note: The model completed successfully but did not return any image data."
+	}
+
+	if len(savedFiles) > 0 {
+		statusText += "\n\n📁 Edited image saved to:\n"
+		for _, f := range savedFiles {
+			statusText += fmt.Sprintf("- %s\n", f)
+		}
+		statusText += "\n🔄 To modify this image, use: continue_editing"
+	}
+
+	if len(saveErrors) > 0 {
+		statusText += "\n\n⚠️ Warning (File Save Failed):\n"
+		for _, se := range saveErrors {
+			statusText += fmt.Sprintf("- %s\n", se)
+		}
+	}
+
+	textPart := map[string]interface{}{
+		"type": "text",
+		"text": statusText,
+	}
+	content = append([]map[string]interface{}{textPart}, content...)
+
+	sendResponse(id, map[string]interface{}{
+		"content": content,
+	})
+}
+
+func buildUpscaleRequest(parts []GeminiPart, imageSize *string, customModel *string) (string, GeminiRequest, string, error) {
+	model := DefaultGeminiImageModel
+	if customModel != nil && strings.TrimSpace(*customModel) != "" {
+		model = strings.TrimSpace(*customModel)
+	}
+	if !isNanoBanana3(model) {
+		return "", GeminiRequest{}, "", fmt.Errorf("upscale_image (imageConfig.task=\"UPSCALE\") is only supported by %s (got model %q)", DefaultGeminiImageModel, model)
+	}
+
+	targetSize := "2K"
+	if imageSize != nil && strings.TrimSpace(*imageSize) != "" {
+		targetSize = strings.ToUpper(strings.TrimSpace(*imageSize))
+	}
+	if targetSize != "2K" && targetSize != "4K" && targetSize != "8K" {
+		return "", GeminiRequest{}, "", fmt.Errorf("invalid imageSize %q for upscale_image: must be one of 2K, 4K, 8K", targetSize)
+	}
+
+	reqPayload := GeminiRequest{
+		Contents: GeminiContent{
+			Parts: parts,
+		},
+		GenerationConfig: GeminiGenerationConfig{
+			ResponseModalities: []string{"IMAGE"},
+			ImageConfig: &ImageConfig{
+				ImageSize: targetSize,
+				Task:      "UPSCALE",
+			},
+		},
+	}
+
+	return model, reqPayload, targetSize, nil
+}
+
+func handleUpscaleImage(id interface{}, apiKey string, imagePaths []string, imageSize *string, customModel *string) {
+	if len(imagePaths) == 0 {
+		sendToolError(id, "At least one image path is required (provide imagePath or imagePaths)", nil)
+		return
+	}
+	if len(imagePaths) > 14 {
+		sendToolError(id, fmt.Sprintf("upscale_image supports at most 14 input images (got %d)", len(imagePaths)), nil)
+		return
+	}
+
+	// Validate model and imageSize before reading files
+	model, reqPayload, targetSize, err := buildUpscaleRequest(nil, imageSize, customModel)
+	if err != nil {
+		sendToolError(id, err.Error(), nil)
+		return
+	}
+
+	parts := make([]GeminiPart, 0, len(imagePaths))
+	for _, imgPath := range imagePaths {
+		// #nosec G304 - reading user-provided image path is intentional
+		imgData, err := os.ReadFile(imgPath)
+		if err != nil {
+			sendToolError(id, fmt.Sprintf("Failed to read image at %s", imgPath), err.Error())
+			return
+		}
+		parts = append(parts, GeminiPart{
+			InlineData: &InlineData{
+				MimeType: getMimeType(imgPath),
+				Data:     base64.StdEncoding.EncodeToString(imgData),
+			},
+		})
+	}
+	reqPayload.Contents.Parts = parts
+
+	payloadData, err := json.Marshal(reqPayload)
+	if err != nil {
+		logMessage("Internal payload formatting error: %v", err)
+		sendToolError(id, "Internal payload formatting error", err.Error())
+		return
+	}
+
+	url := fmt.Sprintf("%s/v1beta/models/%s:generateContent?key=%s", geminiAPIBaseURL, model, apiKey)
+	logMessage("Sending upscale_image request for model: %s, imageSize: %s, inputs: %d", model, targetSize, len(imagePaths))
+	ctx := globalCtx
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	req, err := http.NewRequestWithContext(ctx, "POST", url, bytes.NewBuffer(payloadData))
+	if err != nil {
+		logMessage("Internal request creation error: %v", err)
+		sendToolError(id, "Internal request creation error", err.Error())
+		return
+	}
+	req.Header.Set("Content-Type", "application/json")
+
+	resp, err := getHTTPClient(targetSize).Do(req)
+	if err != nil {
+		logMessage("HTTP request failed: %v", err)
+		sendToolError(id, "HTTP request failed", err.Error())
+		return
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		bodyBytes, _ := io.ReadAll(resp.Body)
+		logMessage("Gemini API call failed with status %d: %s", resp.StatusCode, string(bodyBytes))
+		sendToolError(id, fmt.Sprintf("Gemini API call failed with status %d", resp.StatusCode), string(bodyBytes))
+		return
+	}
+	logMessage("Gemini API call succeeded with status %d", resp.StatusCode)
+
+	var geminiResp GeminiResponse
+	if err := json.NewDecoder(resp.Body).Decode(&geminiResp); err != nil {
+		sendToolError(id, "Failed to parse API response", err.Error())
+		return
+	}
+
+	content := []map[string]interface{}{}
+	savedFiles := []string{}
+	var saveErrors []string
+	textContent := ""
+	imagesDir := getImagesDirectory()
+	// #nosec G301 - generated images folder should be user-browsable (0755)
+	if err := os.MkdirAll(imagesDir, 0755); err != nil {
+		saveErrors = append(saveErrors, fmt.Sprintf("Failed to create directory %s: %v", imagesDir, err))
+	}
+
+	hasImage := false
+	if len(geminiResp.Candidates) > 0 && len(geminiResp.Candidates[0].Content.Parts) > 0 {
+		for _, part := range geminiResp.Candidates[0].Content.Parts {
+			if part.Text != "" {
+				textContent += part.Text
+			}
+			if part.InlineData != nil && part.InlineData.Data != "" {
+				hasImage = true
+				timestamp := time.Now().Format("20060102-150405")
+				// #nosec G404 - weak random is sufficient for filename random identifier
+				randomId := fmt.Sprintf("%06d", rand.Intn(1000000))
+				ext := extensionForMimeType(part.InlineData.MimeType)
+				fileName := fmt.Sprintf("upscaled-%s-%s%s", timestamp, randomId, ext)
 				filePath := filepath.Join(imagesDir, fileName)
 
 				decodedBytes, decodeErr := base64.StdEncoding.DecodeString(part.InlineData.Data)
@@ -1156,7 +1663,7 @@ func handleEditImage(id interface{}, apiKey, imagePath, prompt string, reference
 		}
 	}
 
-	statusText := fmt.Sprintf("🎨 Image edited with nano-banana (%s)!\n\nOriginal: %s\nEdit prompt: \"%s\"", model, imagePath, prompt)
+	statusText := fmt.Sprintf("🔍 Image(s) upscaled with nano-banana (%s) to %s!\n\nInputs: %s", model, targetSize, strings.Join(imagePaths, ", "))
 	if textContent != "" {
 		statusText += fmt.Sprintf("\n\nDescription: %s", textContent)
 	}
@@ -1168,11 +1675,11 @@ func handleEditImage(id interface{}, apiKey, imagePath, prompt string, reference
 	}
 
 	if len(savedFiles) > 0 {
-		statusText += "\n\n📁 Edited image saved to:\n"
+		statusText += "\n\n📁 Upscaled image(s) saved to:\n"
 		for _, f := range savedFiles {
 			statusText += fmt.Sprintf("- %s\n", f)
 		}
-		statusText += "\n🔄 To modify this image, use: continue_editing"
+		statusText += "\n🔄 To modify the last image, use: continue_editing"
 	}
 
 	if len(saveErrors) > 0 {
@@ -1218,7 +1725,7 @@ func runSetupWizard() {
 
 	fmt.Println("\n🔍 Validating your API key against Google AI Studio API...")
 	
-	url := fmt.Sprintf("https://generativelanguage.googleapis.com/v1beta/models?key=%s", apiKey)
+	url := fmt.Sprintf("%s/v1beta/models?key=%s", geminiAPIBaseURL, apiKey)
 	resp, err := httpClient.Get(url)
 	if err != nil {
 		fmt.Printf("❌ Connection error while validating key: %v\n", err)
