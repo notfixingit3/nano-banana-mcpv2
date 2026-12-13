@@ -234,7 +234,9 @@ go build -o nano-banana-mcpv2 main.go
 
 `scripts/test_generation.sh` is a manual Gemini API smoke test. It needs `GEMINI_API_KEY` and stays outside CI.
 
-Pushes of `v*` tags still use the separate [release workflow](.github/workflows/release.yml), which cross-compiles release binaries. That workflow does not run on pull requests.
+Pushes of `v*` tags still use the separate [release workflow](.github/workflows/release.yml), which also reads the Go version from `go.mod` and cross-compiles release binaries. That workflow does not run on pull requests.
+
+Maintenance follow-ups are tracked in [TODO.md](TODO.md).
 
 ---
 
