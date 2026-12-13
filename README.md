@@ -79,6 +79,8 @@ The server checks configuration in the following priority:
 2.  **Environment Variables**:
     *   `GEMINI_API_KEY`: Your Gemini developer token from [Google AI Studio](https://aistudio.google.com/app/apikey).
     *   `GEMINI_IMAGE_MODEL`: Set a default model server-wide (e.g., `gemini-3.1-flash-image` to keep the pre-0.2.0 default, or `gemini-3-pro-image`).
+The API key is sent to Google in the `x-goog-api-key` HTTP header, never in the request URL, and API keys are redacted (`REDACTED`) from the optional log file (`NANO_BANANA_LOG_FILE`) and from error output.
+
 3.  **Global Configuration**: `~/.nano-banana-config.json` generated globally via the `configure_gemini_token` tool (with fallback/auto-migration for existing local files).
 
 ---

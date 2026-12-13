@@ -7,11 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### Fixed
-- **API key no longer sent in request URLs or written to logs**: All Gemini REST API requests (`generate_image`, `generate_imagen`, `edit_image`, `continue_editing`, `upscale_image`, and `--setup` key validation against `/v1beta/models`) now authenticate via the `x-goog-api-key` HTTP header using a shared `newGeminiRequest` helper instead of appending `?key=...` to request URLs.
-- **Defense-in-depth secret redaction in logs and error outputs**: Added `redactSecrets` to `logMessage`, MCP error responses (`sendToolError`, `sendError`), stderr diagnostics, and `--setup` output to replace `key=` query parameters (including `*url.Error` and JSON-escaped strings), `x-goog-api-key` header values, JSON `apiKey`/`geminiApiKey` fields, and literal occurrences of configured API keys (`GEMINI_API_KEY`, `GOOGLE_API_KEY`, or config-file keys) with `REDACTED`.
-
-## [0.2.0] - 2026-12-12
+## [0.2.0] - 2026-12-13
 
 ### Added
 - **Nano Banana 3 (`gemini-nano-banana-3`) capabilities**: Added optional `imageSize` (`1K`, `2K`, `4K`, `8K`), `thinkingLevel` (`minimal`, `medium`, `high`), native alpha transparency `background` (`auto`, `opaque`, `transparent`), Google Search `grounding`, and extended aspect ratios (`1:4`, `4:1`, `1:8`, `8:1`) to `generate_image`, `edit_image`, and `continue_editing`.
@@ -26,6 +22,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`get_configuration_status` reports default model**: Now includes the resolved default Gemini image model alongside token status.
 - **Build dependencies updated**: Bumped the release workflow to `actions/setup-go` v7 and made it read the Go version from `go.mod`. The minimum Go version remains 1.22.
 - **Docker base images updated**: The builder now uses `golang:1.25-alpine`, and the runtime uses `alpine:3.25`.
+
+### Fixed
+- **API key no longer sent in request URLs or written to logs**: All Gemini REST API requests (`generate_image`, `generate_imagen`, `edit_image`, `continue_editing`, `upscale_image`, and `--setup` key validation against `/v1beta/models`) now authenticate via the `x-goog-api-key` HTTP header using a shared `newGeminiRequest` helper instead of appending `?key=...` to request URLs.
+- **Defense-in-depth secret redaction in logs and error outputs**: Added `redactSecrets` to `logMessage`, MCP error responses (`sendToolError`, `sendError`), stderr diagnostics, and `--setup` output to replace `key=` query parameters (including `*url.Error` and JSON-escaped strings), `x-goog-api-key` header values, JSON `apiKey`/`geminiApiKey` fields, and literal occurrences of configured API keys (`GEMINI_API_KEY`, `GOOGLE_API_KEY`, or config-file keys) with `REDACTED`.
 
 ## [0.1.2] - 2026-06-25
 
