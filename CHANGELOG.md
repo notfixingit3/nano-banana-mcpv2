@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **CVE scanning workflow**: Added `.github/workflows/security.yml` (pinned Trivy filesystem and image scans plus `govulncheck`) running on pull requests and pushes to `main` and weekly on Mondays.
+
+### Changed
+- **Go toolchain bumped to 1.27**: `go.mod` now requires Go 1.27 (`toolchain go1.27.5`), so CI's `setup-go` (which reads `go.mod`) and `govulncheck` run on a patched standard library.
+- **Docker builder image bumped**: The builder stage now uses `golang:1.27-alpine`, so the shipped binary is compiled with a Go standard library containing fixes for the HIGH CVEs reported by Trivy (CVE-2026-111943, CVE-2026-78667, CVE-2026-78669, CVE-2026-97031, CVE-2026-97044, CVE-2026-97047, CVE-2026-97048, CVE-2026-97049, CVE-2026-97053).
+
+### Fixed
+- **Alpine busybox CVE-2026-124747**: The runtime stage now runs `apk --no-cache upgrade` before installing `ca-certificates`, upgrading busybox, busybox-binsh, and ssl_client past the fixed 1.38.0-r12 revision in the Alpine 3.25 runtime image.
+
 ## [0.2.0] - 2026-12-13
 
 ### Added

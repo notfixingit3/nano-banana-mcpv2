@@ -13,7 +13,7 @@
   <a href="LICENSE"><img src="https://img.shields.io/github/license/notfixingit3/nano-banana-mcpv2" alt="License" /></a>
   <a href="https://goreportcard.com/report/github.com/notfixingit3/nano-banana-mcpv2"><img src="https://goreportcard.com/badge/github.com/notfixingit3/nano-banana-mcpv2" alt="Go Report Card" /></a>
   <a href="https://github.com/sponsors/notfixingit3"><img src="https://img.shields.io/github/sponsors/notfixingit3?label=Sponsor&logo=github&color=pink" alt="GitHub Sponsors" /></a>
-  <img src="https://img.shields.io/badge/Go-1.22+-00ADD8?logo=go&logoColor=white" alt="Go 1.22+" />
+  <img src="https://img.shields.io/badge/Go-1.27+-00ADD8?logo=go&logoColor=white" alt="Go 1.27+" />
 </p>
 
 # Nano-Banana MCP Server v2 🍌
@@ -257,7 +257,7 @@ Images are saved automatically to:
 
 ## ✅ CI
 
-[CI](.github/workflows/ci.yml) runs on every pull request, whatever base branch it targets (`main`, `dev`, or another branch), and on pushes to `main` and `dev`. It uses the Go version in `go.mod` (1.22), downloads modules, then vets, runs unit tests (`main_test.go`, stubbed with `net/http/httptest` — no network calls or API keys), and builds.
+[CI](.github/workflows/ci.yml) runs on every pull request, whatever base branch it targets (`main`, `dev`, or another branch), and on pushes to `main` and `dev`. It uses the Go version in `go.mod` (1.27), downloads modules, then vets, runs unit tests (`main_test.go`, stubbed with `net/http/httptest` — no network calls or API keys), and builds.
 
 Run the same checks locally:
 
@@ -269,6 +269,8 @@ go build -o nano-banana-mcpv2 main.go
 ```
 
 `scripts/test_generation.sh` is a manual Gemini API smoke test. It needs `GEMINI_API_KEY` and stays outside CI.
+
+A separate [Security workflow](.github/workflows/security.yml) runs pinned Trivy (filesystem and Docker image) and `govulncheck` CVE scans on pull requests and pushes to `main`, and weekly on Mondays.
 
 Pushes of `v*` tags still use the separate [release workflow](.github/workflows/release.yml), which also reads the Go version from `go.mod` and cross-compiles release binaries. That workflow does not run on pull requests.
 
