@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **CVE scanning workflow**: Added `.github/workflows/security.yml` (pinned Trivy filesystem and image scans plus `govulncheck`) running on pull requests and pushes to `main` and weekly on Mondays.
+
 ## [0.2.0] - 2026-12-13
 
 ### Added
