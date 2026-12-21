@@ -52,5 +52,9 @@ jobs:
           go-version-file: go.mod
       - name: Run govulncheck
         run: |
-          go install golang.org/x/vuln/cmd/govulncheck@latest
-          govulncheck ./...
+          # govulncheck@latest requires a newer Go than go.mod's 1.22, and
+          # setup-go sets GOTOOLCHAIN=local, so install the tool with an
+          # explicit newer toolchain. The scan itself still runs with the
+          # module's own Go.
+          GOTOOLCHAIN=go1.27.5 go install golang.org/x/vuln/cmd/govulncheck@latest
+          "$(go env GOPATH)/bin/govulncheck" ./...
