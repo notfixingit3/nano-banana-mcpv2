@@ -8,7 +8,7 @@ Developer reference for the codebase. Single source of truth for architecture, e
 
 A [Model Context Protocol](https://modelcontextprotocol.io/) (MCP) server that exposes Google's Gemini and Imagen image generation APIs as MCP tools. Clients (Claude Desktop, Claude Code, Cursor, etc.) communicate over **stdin/stdout using JSON-RPC 2.0**.
 
-- Language: **Go 1.22+**
+- Language: **Go 1.27+**
 - Binary: single statically-linked executable (~8.5 MB), zero runtime dependencies
 - Transport: **stdio** (not HTTP)
 - Protocol: **MCP 2024-11-05**
@@ -22,7 +22,7 @@ nano-banana-mcpv2/
 ├── main.go                        # Entire server — one file
 ├── main_test.go                   # Offline unit tests using net/http/httptest
 ├── go.mod                         # Module: github.com/notfixingit3/nano-banana-mcpv2
-├── Dockerfile                     # Multi-stage Go 1.25 builder, Alpine 3.25 runtime
+├── Dockerfile                     # Multi-stage Go 1.27 builder, Alpine 3.25 runtime (apk upgrade applied)
 ├── .github/
 │   ├── FUNDING.yml                # Sponsorship links (GitHub Sponsors + Buy Me a Coffee)
 │   └── workflows/
@@ -253,7 +253,7 @@ The path of the most recently saved image is stored in the `lastImagePath` globa
 
 ## Build, CI & Release
 
-CI (`.github/workflows/ci.yml`) runs on every pull request and on pushes to `main` and `dev`. It pins Go from `go.mod` (1.22). The same commands locally:
+CI (`.github/workflows/ci.yml`) runs on every pull request and on pushes to `main` and `dev`. It pins Go from `go.mod` (1.27). The same commands locally:
 
 ```bash
 go mod download
